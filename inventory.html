@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>库存查询 - 仓库管理系统</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="navbar"></div>
+
+<div class="container">
+  <div class="page-title">
+    <div>库存查询 <span class="desc">查看所有商品的当前库存与预警状态</span></div>
+    <div class="text-muted" id="totalInfo"></div>
+  </div>
+
+  <div class="card">
+    <div class="search-bar">
+      <input type="text" id="searchInput" placeholder="按商品名称或 SKU 搜索...">
+      <select id="statusFilter">
+        <option value="all">全部状态</option>
+        <option value="ok">正常</option>
+        <option value="warn">低于预警</option>
+        <option value="danger">断货</option>
+      </select>
+      <button class="btn" id="searchBtn">搜索</button>
+      <button class="btn" id="resetBtn">重置</button>
+    </div>
+
+    <div id="inventoryList"></div>
+  </div>
+</div>
+
+<script src="js/common.js"></script>
+<script>
+  document.getElementById('navbar').innerHTML = renderNavbar('inventory');
+  checkLogin();
+
+  const searchInput = document.getElementById('searchInput');
+  const statusFilter = document.getElementById('statusFilter');
+
+  function render() {
+    const kw = searchInput.value.trim().toLowerCase();
+    const status = statusFilter.value;
+    const products = getProducts().sort((a,b) => a.name.localeCompare(b.name));
+
+    const list = products.map(p => {
+      const stock = getStock(p.id);
+      const min = Number(p.minStock || 0);
+      let level = 'ok';
+      if (stock <= 0) level = 'danger';
+      else if (stock < min) level = 'warn';
+      return { ...p, stock, min, level };
+    }).filter(x => {
+      if (kw && !x.name.toLowerCase().includes(kw) && !x.sku.toLowerCase().includes(kw)) return false;
+      if (status !== 'all' && x.level !== status) return false;
+      return true;
+    });
+
+    document.getElementById('totalInfo').textContent = `共 ${list.length} 条`;
+
+    if (list.length === 0) {
+      document.getElementById('inventoryList').innerHTML = `
+        <div class="empty"><div class="ico">🔍</div><div>没有匹配的库存记录</div></div>`;
+      return;
+    }
+    document.getElementById('inventoryList').innerHTML = `
+      <table>
+        <thead>
+          <tr>
+            <th>商品名称</th><th>SKU</th><th>单位</th><th>货架</th>
+            <th class="text-right">当前库存</th>
+            <th class="text-right">最低预警</th>
+            <th class="text-right">差额</th>
+            <th>状态</th>
+            <th class="text-right">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${list.map(x => {
+            const diff = x.stock - x.min;
+            const rowCls = x.level === 'danger' ? 'row-danger' : (x.level === 'warn' ? 'row-warn' : '');
+            const badge = x.level === 'danger'
+              ? '<span class="badge danger">断货</span>'
+              : (x.level === 'warn' ? '<span class="badge warn">库存不足</span>' : '<span class="badge ok">正常</span>');
+            const diffHtml = diff < 0
+              ? `<span class="text-warn">${diff}</span>`
+              : `<span class="text-ok">+${diff}</span>`;
+            return `
+              <tr class="${rowCls}">
+                <td><strong>${x.name}</strong></td>
+                <td>${x.sku}</td>
+                <td>${x.unit}</td>
+                <td>${x.shelf || '-'}</td>
+                <td class="text-right"><strong>${x.stock}</strong> ${x.unit}</td>
+                <td class="text-right">${x.min} ${x.unit}</td>
+                <td class="text-right">${diffHtml} ${x.unit}</td>
+                <td>${badge}</td>
+                <td class="text-right">
+                  <a class="btn btn-sm" href="inbound.html?id=${x.id}">入库</a>
+                  <a class="btn btn-sm" href="outbound.html?id=${x.id}">出库</a>
+                </td>
+              </tr>
+            `;
+          }).join('')}
+        </tbody>
+      </table>
+    `;
+  }
+
+  document.getElementById('searchBtn').onclick = render;
+  document.getElementById('resetBtn').onclick = () => { searchInput.value = ''; statusFilter.value = 'all'; render(); };
+  statusFilter.onchange = render;
+  searchInput.onkeydown = e => { if (e.key === 'Enter') render(); };
+  render();
+</script>
+</body>
+</html>

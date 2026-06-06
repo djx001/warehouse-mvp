@@ -1,0 +1,70 @@
+# ============ OS ============
+.DS_Store
+Thumbs.db
+desktop.ini
+ehthumbs.db
+$RECYCLE.BIN/
+
+# ============ Windows / IDE ============
+.vscode/
+.idea/
+*.swp
+*.swo
+*.swn
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+[Bb]in/
+[Oo]bj/
+*.userprefs
+
+# ============ Node / 包管理 (若后续接入) ============
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+package-lock.json (如需锁定版本可去掉感叹号)
+!package-lock.json
+yarn.lock
+.pnp.*
+
+# ============ 构建产物 ============
+dist/
+build/
+out/
+*.min.js
+*.min.css
+*.map
+.cache/
+.parcel-cache/
+.next/
+.nuxt/
+.vite/
+
+# ============ 日志 / 临时 ============
+*.log
+*.tmp
+*.temp
+logs/
+.env
+.env.local
+.env.*.local
+
+# ============ 测试 / 覆盖率 ============
+coverage/
+.nyc_output/
+*.lcov
+
+# ============ 上传 / 用户数据 (本项目无后端, 仅为示例) ============
+# 若不希望提交 localStorage 示例数据说明可放开此注释
+# sample-data/
+
+# ============ 杂项 ============
+*.bak
+*.orig
+*.rej
+*~
+.history/
+.versions/

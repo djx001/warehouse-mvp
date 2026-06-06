@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>出库登记 - 仓库管理系统</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="navbar"></div>
+
+<div class="container">
+  <div class="page-title">
+    <div>出库登记 <span class="desc">销售出库 / 内部领用时填写</span></div>
+  </div>
+
+  <div class="form-grid-2" style="grid-template-columns: 1fr 1.5fr;">
+    <div class="card">
+      <div class="card-title">填写出库单</div>
+      <form id="outboundForm">
+        <div class="form-row">
+          <label>选择商品 <span class="req">*</span></label>
+          <select name="productId" id="productSelect" required>
+            <option value="">请选择...</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label>出库数量 <span class="req">*</span></label>
+          <input type="number" name="qty" id="qtyInput" min="1" step="1" required placeholder="请输入正整数">
+        </div>
+        <div class="form-row">
+          <label>出库时间 <span class="req">*</span></label>
+          <input type="datetime-local" name="outboundTime" id="timeInput" required>
+        </div>
+        <div class="form-row">
+          <label>去向 <span class="req">*</span></label>
+          <select name="destination" required>
+            <option value="销售">销售</option>
+            <option value="领用">领用</option>
+            <option value="调拨出库">调拨出库</option>
+            <option value="报损">报损</option>
+            <option value="其他">其他</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label>备注</label>
+          <textarea name="remark" maxlength="200" placeholder="可选，限 200 字"></textarea>
+        </div>
+        <div class="form-row">
+          <button type="submit" class="btn btn-primary btn-block btn-lg">提交出库</button>
+          <button type="reset" class="btn btn-block mt-8" id="resetBtn">重置</button>
+        </div>
+      </form>
+    </div>
+
+    <div>
+      <div class="card" id="productInfo">
+        <div class="card-title">商品当前信息</div>
+        <div class="empty" style="padding:20px;"><div class="ico">👈</div><div>请选择商品</div></div>
+      </div>
+      <div class="card">
+        <div class="card-title">今日出库记录</div>
+        <div id="todayList"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="js/common.js"></script>
+<script>
+  document.getElementById('navbar').innerHTML = renderNavbar('outbound');
+  checkLogin();
+
+  const productSelect = document.getElementById('productSelect');
+  const productInfo = document.getElementById('productInfo');
+  const form = document.getElementById('outboundForm');
+
+  function fillProductOptions() {
+    const products = getProducts().sort((a,b) => a.name.localeCompare(b.name));
+    productSelect.innerHTML = '<option value="">请选择...</option>' +
+      products.map(p => {
+        const stock = getStock(p.id);
+        return `<option value="${p.id}">${p.name}（库存：${stock} ${p.unit}）</option>`;
+      }).join('');
+  }
+  fillProductOptions();
+
+  function fillNow() {
+    const d = new Date();
+    const pad = n => n < 10 ? '0' + n : n;
+    document.getElementById('timeInput').value =
+      `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  fillNow();
+
+  function renderProductInfo() {
+    const p = findProduct(productSelect.value);
+    if (!p) {
+      productInfo.innerHTML = '<div class="card-title">商品当前信息</div><div class="empty" style="padding:20px;"><div class="ico">👈</div><div>请选择商品</div></div>';
+      return;
+    }
+    const stock = getStock(p.id);
+    const min = Number(p.minStock || 0);
+    const stockHtml = stock < min
+      ? `<span class="text-warn"><strong>${stock}</strong> ${p.unit}（低于预警 ${min}）</span>`
+      : `<span class="text-ok"><strong>${stock}</strong> ${p.unit}</span>`;
+    productInfo.innerHTML = `
+      <div class="card-title">商品当前信息</div>
+      <table>
+        <tr><th width="100">商品名称</th><td><strong>${p.name}</strong></td></tr>
+        <tr><th>SKU</th><td>${p.sku}</td></tr>
+        <tr><th>单位</th><td>${p.unit}</td></tr>
+        <tr><th>货架号</th><td>${p.shelf || '-'}</td></tr>
+        <tr><th>当前库存</th><td>${stockHtml}</td></tr>
+        <tr><th>最低预警</th><td>${p.minStock} ${p.unit}</td></tr>
+      </table>
+    `;
+  }
+  productSelect.onchange = renderProductInfo;
+
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    const fd = new FormData(form);
+    const data = {
+      productId: fd.get('productId'),
+      qty: Number(fd.get('qty')),
+      outboundTime: fd.get('outboundTime'),
+      destination: fd.get('destination'),
+      remark: fd.get('remark').trim(),
+    };
+    if (!data.productId) return toast('请选择商品', 'error');
+    if (!data.qty || data.qty <= 0) return toast('出库数量必须为正数', 'error');
+    if (!Number.isInteger(data.qty)) return toast('出库数量必须为整数', 'error');
+    if (!data.outboundTime) return toast('请选择出库时间', 'error');
+
+    const p = findProduct(data.productId);
+    if (!p) return toast('商品不存在', 'error');
+
+    const currentStock = getStock(p.id);
+    const min = Number(p.minStock || 0);
+    const afterStock = currentStock - data.qty;
+
+    // 库存不足
+    if (data.qty > currentStock) {
+      const body = `
+        <p>❌ <strong>出库失败</strong></p>
+        <p>商品 <strong>${p.name}</strong> 当前库存仅 <strong>${currentStock} ${p.unit}</strong>，
+           本次出库 <strong>${data.qty} ${p.unit}</strong>，无法满足。</p>
+        <p class="text-muted" style="font-size:12px;margin-top:8px;">请先入库后再出库，或调整本次数量。</p>
+      `;
+      showModal({ title: '库存不足', body, okText: '我知道了', showCancel: false });
+      return;
+    }
+
+    // 低于预警 → 弹窗提示，用户选择是否继续
+    if (afterStock < min) {
+      const body = `
+        <p>⚠️ <strong>库存预警提示</strong></p>
+        <p>商品 <strong>${p.name}</strong> 出库后将仅剩
+           <strong class="text-warn">${afterStock} ${p.unit}</strong>，
+           已低于最低预警值 <strong>${min} ${p.unit}</strong>。</p>
+        <p>当前库存：<strong>${currentStock} ${p.unit}</strong>，本次出库：<strong>${data.qty} ${p.unit}</strong></p>
+        <p class="text-muted" style="font-size:12px;margin-top:8px;">确认仍要继续出库吗？</p>
+      `;
+      showModal({
+        title: '低于预警值',
+        body,
+        okText: '仍要出库',
+        onOk: () => {
+          addOutbound(data);
+          finishOutbound(p, data);
+        }
+      });
+      return;
+    }
+
+    addOutbound(data);
+    finishOutbound(p, data);
+  });
+
+  function finishOutbound(p, data) {
+    toast(`出库成功：${p.name} -${data.qty} ${p.unit}`, 'success');
+    form.reset();
+    fillNow();
+    fillProductOptions(); // 刷新下拉里的库存数
+    productInfo.innerHTML = '<div class="card-title">商品当前信息</div><div class="empty" style="padding:20px;"><div class="ico">👈</div><div>请选择商品</div></div>';
+    renderToday();
+  }
+
+  document.getElementById('resetBtn').onclick = () => {
+    form.reset();
+    fillNow();
+    fillProductOptions();
+    productInfo.innerHTML = '<div class="card-title">商品当前信息</div><div class="empty" style="padding:20px;"><div class="ico">👈</div><div>请选择商品</div></div>';
+  };
+
+  function renderToday() {
+    const today = new Date(); today.setHours(0,0,0,0);
+    const list = readDB(DB_KEYS.OUTBOUND)
+      .filter(x => new Date(x.createdAt) >= today)
+      .sort((a,b) => new Date(b.createdAt) - new Date(a.createdAt));
+    if (list.length === 0) {
+      document.getElementById('todayList').innerHTML = '<div class="empty" style="padding:20px;"><div class="ico">📤</div><div>今日暂无出库记录</div></div>';
+      return;
+    }
+    document.getElementById('todayList').innerHTML = `
+      <table>
+        <thead>
+          <tr>
+            <th>时间</th><th>商品</th><th class="text-right">数量</th><th>去向</th><th>备注</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${list.map(r => {
+            const p = findProduct(r.productId);
+            return `
+              <tr>
+                <td class="text-muted">${formatTime(r.createdAt)}</td>
+                <td>${p ? p.name : '<em class="text-muted">已删除</em>'}</td>
+                <td class="text-right text-danger"><strong>-${r.qty}</strong></td>
+                <td><span class="badge">${r.destination}</span></td>
+                <td class="text-muted">${r.remark || '-'}</td>
+              </tr>
+            `;
+          }).join('')}
+        </tbody>
+      </table>
+    `;
+  }
+  renderToday();
+</script>
+</body>
+</html>

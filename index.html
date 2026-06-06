@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>首页 - 仓库管理系统</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="navbar"></div>
+
+<div class="container">
+  <div class="page-title">
+    <div>仪表板 <span class="desc">欢迎回来，今日库存一目了然</span></div>
+    <div class="text-muted" id="nowTime"></div>
+  </div>
+
+  <!-- 统计卡片 -->
+  <div class="stat-grid" id="statGrid"></div>
+
+  <!-- 快捷操作 -->
+  <div class="card">
+    <div class="card-title">快捷操作</div>
+    <div class="quick-actions">
+      <a class="quick-btn" href="inbound.html">
+        <div class="ico">📥</div>
+        <div class="name">入库登记</div>
+        <div class="text-muted" style="font-size:12px;margin-top:4px;">采购到货 / 退货入库</div>
+      </a>
+      <a class="quick-btn" href="outbound.html">
+        <div class="ico">📤</div>
+        <div class="name">出库登记</div>
+        <div class="text-muted" style="font-size:12px;margin-top:4px;">销售出库 / 内部领用</div>
+      </a>
+      <a class="quick-btn" href="stocktaking.html">
+        <div class="ico">📋</div>
+        <div class="name">开始盘点</div>
+        <div class="text-muted" style="font-size:12px;margin-top:4px;">核对账面与实盘</div>
+      </a>
+    </div>
+  </div>
+
+  <!-- 库存预警 -->
+  <div class="card">
+    <div class="card-title">
+      库存预警
+      <span class="text-muted" style="font-size:12px;font-weight:normal;">（低于最低库存的商品）</span>
+    </div>
+    <div id="warnList"></div>
+  </div>
+
+  <!-- 最近操作 -->
+  <div class="card">
+    <div class="card-title">最近出入库记录</div>
+    <div id="recentList"></div>
+  </div>
+</div>
+
+<script src="js/common.js"></script>
+<script>
+  const user = checkLogin();
+  document.getElementById('navbar').innerHTML = renderNavbar('home');
+  document.getElementById('nowTime').textContent = '当前时间：' + formatTime(now());
+
+  function render() {
+    const products = getProducts();
+    // 统计
+    let totalSku = products.length;
+    let warnCount = 0, dangerCount = 0;
+    const stockList = products.map(p => {
+      const stock = getStock(p.id);
+      const min = Number(p.minStock || 0);
+      let level = 'ok';
+      if (stock <= 0) { level = 'danger'; dangerCount++; }
+      else if (stock < min) { level = 'warn'; warnCount++; }
+      return { ...p, stock, level };
+    });
+
+    document.getElementById('statGrid').innerHTML = `
+      <div class="stat-card"><div class="num">${totalSku}</div><div class="label">商品 SKU 总数</div></div>
+      <div class="stat-card ok"><div class="num">${totalSku - warnCount - dangerCount}</div><div class="label">库存正常</div></div>
+      <div class="stat-card warn"><div class="num">${warnCount}</div><div class="label">低于预警</div></div>
+      <div class="stat-card danger"><div class="num">${dangerCount}</div><div class="label">库存为零</div></div>
+    `;
+
+    // 预警列表
+    const warned = stockList.filter(x => x.level !== 'ok')
+      .sort((a, b) => a.stock - b.stock);
+    if (warned.length === 0) {
+      document.getElementById('warnList').innerHTML = `
+        <div class="empty">
+          <div class="ico">✅</div>
+          <div>所有商品库存正常</div>
+        </div>`;
+    } else {
+      document.getElementById('warnList').innerHTML = `
+        <table>
+          <thead>
+            <tr>
+              <th>商品名称</th><th>SKU</th><th>货架</th>
+              <th class="text-right">当前库存</th><th class="text-right">最低预警</th><th>状态</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${warned.map(x => `
+              <tr class="${x.level === 'danger' ? 'row-danger' : 'row-warn'}">
+                <td><strong>${x.name}</strong></td>
+                <td>${x.sku}</td>
+                <td>${x.shelf || '-'}</td>
+                <td class="text-right"><strong>${x.stock}</strong> ${x.unit}</td>
+                <td class="text-right">${x.minStock} ${x.unit}</td>
+                <td>${x.level === 'danger'
+                  ? '<span class="badge danger">断货</span>'
+                  : '<span class="badge warn">库存不足</span>'}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>`;
+    }
+
+    // 最近记录（合并入库+出库）
+    const inb = readDB(DB_KEYS.INBOUND).map(x => ({...x, type: 'in'}));
+    const out = readDB(DB_KEYS.OUTBOUND).map(x => ({...x, type: 'out'}));
+    const recent = [...inb, ...out].sort((a,b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, 8);
+    if (recent.length === 0) {
+      document.getElementById('recentList').innerHTML = `
+        <div class="empty"><div class="ico">📦</div><div>暂无出入库记录</div></div>`;
+    } else {
+      document.getElementById('recentList').innerHTML = `
+        <table>
+          <thead>
+            <tr>
+              <th>时间</th><th>类型</th><th>商品</th>
+              <th class="text-right">数量</th><th>来源/去向</th><th>备注</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${recent.map(r => {
+              const p = findProduct(r.productId);
+              return `
+                <tr>
+                  <td class="text-muted">${formatTime(r.createdAt)}</td>
+                  <td>${r.type === 'in'
+                    ? '<span class="badge ok">入库</span>'
+                    : '<span class="badge">出库</span>'}</td>
+                  <td>${p ? p.name : '<em class="text-muted">已删除</em>'}</td>
+                  <td class="text-right"><strong>${r.type === 'in' ? '+' : '-'}${r.qty}</strong></td>
+                  <td>${r.type === 'in' ? (r.source || '-') : (r.destination || '-')}</td>
+                  <td class="text-muted">${r.remark || '-'}</td>
+                </tr>`;
+            }).join('')}
+          </tbody>
+        </table>`;
+    }
+  }
+  render();
+</script>
+</body>
+</html>

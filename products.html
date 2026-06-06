@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>商品管理 - 仓库管理系统</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="navbar"></div>
+
+<div class="container">
+  <div class="page-title">
+    <div>商品管理 <span class="desc">维护商品基础信息与最低库存预警值</span></div>
+    <button class="btn btn-primary" id="addBtn">+ 新增商品</button>
+  </div>
+
+  <div class="card">
+    <div class="search-bar">
+      <input type="text" id="searchInput" placeholder="按名称或 SKU 搜索...">
+      <button class="btn" id="searchBtn">搜索</button>
+      <button class="btn" id="resetBtn">重置</button>
+    </div>
+
+    <div id="productList"></div>
+  </div>
+</div>
+
+<script src="js/common.js"></script>
+<script>
+  document.getElementById('navbar').innerHTML = renderNavbar('products');
+  checkLogin();
+
+  const searchInput = document.getElementById('searchInput');
+
+  function openEditor(product) {
+    const isEdit = !!product;
+    const p = product || { name:'', sku:'', unit:'个', minStock: 0, shelf:'' };
+    const body = `
+      <form id="editForm">
+        <div class="form-row">
+          <label>商品名称 <span class="req">*</span></label>
+          <input type="text" name="name" value="${p.name}" required maxlength="50">
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label>SKU <span class="req">*</span></label>
+            <input type="text" name="sku" value="${p.sku}" required maxlength="30" placeholder="如 SKU-XXX-001">
+          </div>
+          <div class="form-row">
+            <label>单位 <span class="req">*</span></label>
+            <input type="text" name="unit" value="${p.unit}" required maxlength="10" placeholder="个 / 箱 / 瓶...">
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label>最低库存预警值 <span class="req">*</span></label>
+            <input type="number" name="minStock" value="${p.minStock}" required min="0" step="1">
+          </div>
+          <div class="form-row">
+            <label>货架号</label>
+            <input type="text" name="shelf" value="${p.shelf}" maxlength="20" placeholder="如 A-01-03">
+          </div>
+        </div>
+      </form>
+    `;
+    const modal = showModal({
+      title: isEdit ? '编辑商品' : '新增商品',
+      body,
+      okText: '保存',
+      onOk: () => {
+        const fd = new FormData(document.getElementById('editForm'));
+        const data = {
+          name: fd.get('name').trim(),
+          sku: fd.get('sku').trim(),
+          unit: fd.get('unit').trim(),
+          minStock: Number(fd.get('minStock')),
+          shelf: fd.get('shelf').trim(),
+        };
+        if (!data.name) return toast('请输入商品名称', 'error');
+        if (!data.sku)  return toast('请输入 SKU', 'error');
+        if (!data.unit) return toast('请输入单位', 'error');
+        if (data.minStock < 0 || isNaN(data.minStock)) return toast('预警值必须为非负整数', 'error');
+
+        // SKU 唯一性
+        const exists = getProducts().find(x => x.sku === data.sku && x.id !== (product?.id));
+        if (exists) return toast('SKU 已存在：' + data.sku, 'error');
+
+        if (isEdit) {
+          updateProduct(product.id, data);
+          toast('已更新', 'success');
+        } else {
+          addProduct(data);
+          toast('已添加', 'success');
+        }
+        render();
+      }
+    });
+  }
+
+  function doDelete(p) {
+    const stock = getStock(p.id);
+    let warn = '';
+    if (stock !== 0) warn = `<p class="text-warn" style="margin-top:8px;">⚠️ 该商品当前库存为 <strong>${stock} ${p.unit}</strong>，删除商品不会清除出入库历史记录。</p>`;
+    const body = `
+      <p>确定要删除商品 <strong>${p.name}</strong>（SKU: ${p.sku}）吗？</p>
+      ${warn}
+      <p class="text-muted" style="margin-top:8px;font-size:12px;">此操作不可恢复。</p>
+    `;
+    showModal({
+      title: '删除确认', body, okText: '确认删除',
+      onOk: () => {
+        deleteProduct(p.id);
+        toast('已删除', 'success');
+        render();
+      }
+    });
+  }
+
+  function render() {
+    const kw = searchInput.value.trim().toLowerCase();
+    let list = getProducts();
+    if (kw) {
+      list = list.filter(x =>
+        x.name.toLowerCase().includes(kw) || x.sku.toLowerCase().includes(kw)
+      );
+    }
+    list = list.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+
+    if (list.length === 0) {
+      document.getElementById('productList').innerHTML = `
+        <div class="empty">
+          <div class="ico">📦</div>
+          <div>${kw ? '没有匹配的商品' : '暂无商品，点击右上角"新增商品"开始'}</div>
+        </div>`;
+      return;
+    }
+    document.getElementById('productList').innerHTML = `
+      <table>
+        <thead>
+          <tr>
+            <th>商品名称</th><th>SKU</th><th>单位</th>
+            <th class="text-right">最低预警</th><th>货架</th>
+            <th class="text-right">当前库存</th><th>创建时间</th>
+            <th class="text-right">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${list.map(p => {
+            const stock = getStock(p.id);
+            const min = Number(p.minStock || 0);
+            const cls = stock <= 0 ? 'danger' : (stock < min ? 'warn' : '');
+            const badge = stock <= 0 ? '<span class="badge danger">断货</span>'
+              : (stock < min ? '<span class="badge warn">库存不足</span>' : '<span class="badge ok">正常</span>');
+            return `
+              <tr class="${cls ? 'row-' + cls : ''}">
+                <td><strong>${p.name}</strong></td>
+                <td>${p.sku}</td>
+                <td>${p.unit}</td>
+                <td class="text-right">${p.minStock}</td>
+                <td>${p.shelf || '-'}</td>
+                <td class="text-right"><strong>${stock}</strong> ${p.unit} ${badge}</td>
+                <td class="text-muted">${formatTime(p.createdAt)}</td>
+                <td class="text-right">
+                  <button class="btn btn-sm edit-btn" data-id="${p.id}">编辑</button>
+                  <button class="btn btn-sm btn-danger del-btn" data-id="${p.id}">删除</button>
+                </td>
+              </tr>
+            `;
+          }).join('')}
+        </tbody>
+      </table>
+    `;
+    document.querySelectorAll('.edit-btn').forEach(b =>
+      b.onclick = () => openEditor(findProduct(b.dataset.id)));
+    document.querySelectorAll('.del-btn').forEach(b =>
+      b.onclick = () => doDelete(findProduct(b.dataset.id)));
+  }
+
+  document.getElementById('addBtn').onclick = () => openEditor(null);
+  document.getElementById('searchBtn').onclick = render;
+  document.getElementById('resetBtn').onclick = () => { searchInput.value = ''; render(); };
+  searchInput.onkeydown = e => { if (e.key === 'Enter') render(); };
+  render();
+</script>
+</body>
+</html>

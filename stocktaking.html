@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>盘点 - 仓库管理系统</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="navbar"></div>
+
+<div class="container">
+  <div class="page-title">
+    <div>库存盘点 <span class="desc">录入实盘数量，系统自动计算差异并生成调整单</span></div>
+  </div>
+
+  <!-- 步骤 1：开始盘点 -->
+  <div class="card" id="step1">
+    <div class="card-title">📋 第 1 步：开始盘点</div>
+    <p class="text-muted mb-16">为本次盘点设置备注（可选），然后开始逐商品录入实盘数量。</p>
+    <div class="form-row">
+      <label>盘点备注 / 主题</label>
+      <input type="text" id="stocktakeTitle" placeholder="如：2026年6月月末盘点" maxlength="50">
+    </div>
+    <div class="form-row">
+      <label>盘点人</label>
+      <input type="text" id="stocktaker" placeholder="您的姓名">
+    </div>
+    <button class="btn btn-primary btn-lg" id="startBtn">开始盘点 →</button>
+  </div>
+
+  <!-- 步骤 2：逐商品录入 -->
+  <div id="step2" class="hidden">
+    <div class="card">
+      <div class="card-title">
+        📝 第 2 步：录入实盘数量
+        <span class="text-muted" style="font-size:13px;font-weight:normal;" id="progress"></span>
+      </div>
+      <p class="text-muted mb-16">请逐个商品核对实际库存，输入实盘数量后点击"确认该项"。</p>
+      <div id="stocktakeForm"></div>
+    </div>
+  </div>
+
+  <!-- 步骤 3：差异汇总与确认 -->
+  <div id="step3" class="hidden">
+    <div class="card">
+      <div class="card-title">📊 第 3 步：盘点差异</div>
+      <div class="stat-grid" id="diffStat"></div>
+      <div id="diffList"></div>
+      <div class="mt-16 text-center">
+        <button class="btn btn-primary btn-lg" id="confirmBtn">✅ 确认生成调整单</button>
+        <button class="btn btn-lg" id="cancelBtn">取消盘点</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 历史调整单 -->
+  <div class="card">
+    <div class="card-title">历史调整单</div>
+    <div id="historyList"></div>
+  </div>
+</div>
+
+<script src="js/common.js"></script>
+<script>
+  document.getElementById('navbar').innerHTML = renderNavbar('stocktaking');
+  checkLogin();
+
+  // 状态
+  const state = {
+    title: '',
+    stocktaker: '',
+    items: [],     // [{productId, name, unit, bookStock, actualStock, confirmed}]
+  };
+
+  document.getElementById('startBtn').onclick = () => {
+    state.title = document.getElementById('stocktakeTitle').value.trim() || ('盘点-' + formatTime(now()));
+    state.stocktaker = document.getElementById('stocktaker').value.trim() || (JSON.parse(localStorage.getItem(DB_KEYS.USER) || '{}').name || '');
+    state.items = getProducts().map(p => ({
+      productId: p.id,
+      name: p.name,
+      unit: p.unit,
+      shelf: p.shelf,
+      bookStock: getStock(p.id),
+      actualStock: null,
+      confirmed: false,
+    }));
+    document.getElementById('step1').classList.add('hidden');
+    document.getElementById('step2').classList.remove('hidden');
+    renderStocktakeForm();
+  };
+
+  function renderStocktakeForm() {
+    const total = state.items.length;
+    const done = state.items.filter(x => x.confirmed).length;
+    document.getElementById('progress').textContent = `(已完成 ${done}/${total})`;
+
+    document.getElementById('stocktakeForm').innerHTML = `
+      <table>
+        <thead>
+          <tr>
+            <th>商品</th><th>SKU</th><th>货架</th>
+            <th class="text-right">账面库存</th>
+            <th class="text-right">实盘数量</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${state.items.map((it, idx) => `
+            <tr class="${it.confirmed ? 'row-warn' : ''}">
+              <td><strong>${it.name}</strong></td>
+              <td>${findProduct(it.productId).sku}</td>
+              <td>${it.shelf || '-'}</td>
+              <td class="text-right">${it.bookStock} ${it.unit}</td>
+              <td class="text-right">
+                ${it.confirmed
+                  ? `<strong>${it.actualStock} ${it.unit}</strong>`
+                  : `<input type="number" min="0" step="1" data-idx="${idx}" class="actual-input" style="width:100px;text-align:right;padding:4px 8px;border:1px solid #ddd;border-radius:3px;">`}
+              </td>
+              <td>
+                ${it.confirmed
+                  ? `<button class="btn btn-sm undo-btn" data-idx="${idx}">修改</button>`
+                  : `<button class="btn btn-sm btn-primary ok-btn" data-idx="${idx}">确认该项</button>`}
+              </td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>
+      ${done === total ? `
+        <div class="mt-16 text-center">
+          <button class="btn btn-primary btn-lg" id="goSummaryBtn">下一步：查看差异 →</button>
+        </div>
+      ` : ''}
+    `;
+    document.querySelectorAll('.ok-btn').forEach(b => b.onclick = () => confirmItem(Number(b.dataset.idx)));
+    document.querySelectorAll('.undo-btn').forEach(b => b.onclick = () => unconfirmItem(Number(b.dataset.idx)));
+    const goBtn = document.getElementById('goSummaryBtn');
+    if (goBtn) goBtn.onclick = showSummary;
+  }
+
+  function confirmItem(idx) {
+    const input = document.querySelector(`.actual-input[data-idx="${idx}"]`);
+    const v = Number(input.value);
+    if (input.value === '' || isNaN(v) || v < 0) return toast('请输入有效的实盘数量', 'error');
+    if (!Number.isInteger(v)) return toast('实盘数量必须为整数', 'error');
+    state.items[idx].actualStock = v;
+    state.items[idx].confirmed = true;
+    renderStocktakeForm();
+  }
+  function unconfirmItem(idx) {
+    state.items[idx].confirmed = false;
+    renderStocktakeForm();
+  }
+
+  function showSummary() {
+    document.getElementById('step2').classList.add('hidden');
+    document.getElementById('step3').classList.remove('hidden');
+
+    const diffs = state.items.map(it => ({
+      ...it,
+      diff: it.actualStock - it.bookStock,
+    }));
+
+    const totalDiff = diffs.reduce((s, x) => s + x.diff, 0);
+    const profit = diffs.filter(x => x.diff > 0).length;
+    const loss = diffs.filter(x => x.diff < 0).length;
+    const same = diffs.filter(x => x.diff === 0).length;
+
+    document.getElementById('diffStat').innerHTML = `
+      <div class="stat-card"><div class="num">${diffs.length}</div><div class="label">盘点 SKU 数</div></div>
+      <div class="stat-card ok"><div class="num">${same}</div><div class="label">账实相符</div></div>
+      <div class="stat-card warn"><div class="num">${profit}</div><div class="label">盘盈项</div></div>
+      <div class="stat-card danger"><div class="num">${loss}</div><div class="label">盘亏项</div></div>
+    `;
+
+    document.getElementById('diffList').innerHTML = `
+      <table>
+        <thead>
+          <tr>
+            <th>商品</th><th>SKU</th>
+            <th class="text-right">账面</th>
+            <th class="text-right">实盘</th>
+            <th class="text-right">差异</th>
+            <th>类型</th>
+            <th>说明</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${diffs.map(d => {
+            const rowCls = d.diff > 0 ? 'row-warn' : (d.diff < 0 ? 'row-danger' : '');
+            const badge = d.diff > 0
+              ? '<span class="badge ok">盘盈</span>'
+              : d.diff < 0
+                ? '<span class="badge danger">盘亏</span>'
+                : '<span class="badge gray">相符</span>';
+            return `
+              <tr class="${rowCls}">
+                <td><strong>${d.name}</strong></td>
+                <td>${findProduct(d.productId).sku}</td>
+                <td class="text-right">${d.bookStock} ${d.unit}</td>
+                <td class="text-right"><strong>${d.actualStock}</strong> ${d.unit}</td>
+                <td class="text-right"><strong>${d.diff > 0 ? '+' : ''}${d.diff}</strong> ${d.unit}</td>
+                <td>${badge}</td>
+                <td class="text-muted">${d.diff > 0 ? '账实多出' + d.diff : (d.diff < 0 ? '账实少 ' + (-d.diff) : '库存准确')}</td>
+              </tr>
+            `;
+          }).join('')}
+        </tbody>
+      </table>
+    `;
+
+    document.getElementById('confirmBtn').onclick = () => {
+      // 为每条非零差异生成调整单
+      diffs.filter(d => d.diff !== 0).forEach(d => {
+        addAdjust({
+          productId: d.productId,
+          qty: d.diff,         // 正为盘盈、负为盘亏
+          type: d.diff > 0 ? '盘盈' : '盘亏',
+          title: state.title,
+          stocktaker: state.stocktaker,
+          bookStock: d.bookStock,
+          actualStock: d.actualStock,
+          remark: `盘点单：${state.title}`,
+        });
+      });
+      const adjustCount = diffs.filter(d => d.diff !== 0).length;
+      toast(adjustCount === 0 ? '账实相符，无需调整' : `已生成 ${adjustCount} 条调整单`, 'success');
+
+      // 重置
+      state.items = [];
+      document.getElementById('step1').classList.remove('hidden');
+      document.getElementById('step2').classList.add('hidden');
+      document.getElementById('step3').classList.add('hidden');
+      document.getElementById('stocktakeTitle').value = '';
+      document.getElementById('stocktaker').value = '';
+      renderHistory();
+    };
+
+    document.getElementById('cancelBtn').onclick = () => {
+      if (confirm('确定要取消本次盘点吗？已录入的实盘数据将丢失。')) {
+        state.items = [];
+        document.getElementById('step1').classList.remove('hidden');
+        document.getElementById('step2').classList.add('hidden');
+        document.getElementById('step3').classList.add('hidden');
+      }
+    };
+  }
+
+  function renderHistory() {
+    const list = readDB(DB_KEYS.ADJUST)
+      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+      .slice(0, 50);
+    if (list.length === 0) {
+      document.getElementById('historyList').innerHTML = '<div class="empty" style="padding:20px;"><div class="ico">📋</div><div>暂无调整单</div></div>';
+      return;
+    }
+    document.getElementById('historyList').innerHTML = `
+      <table>
+        <thead>
+          <tr>
+            <th>生成时间</th><th>盘点单</th><th>盘点人</th>
+            <th>商品</th><th>类型</th>
+            <th class="text-right">账面</th>
+            <th class="text-right">实盘</th>
+            <th class="text-right">调整数量</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${list.map(r => {
+            const p = findProduct(r.productId);
+            return `
+              <tr>
+                <td class="text-muted">${formatTime(r.createdAt)}</td>
+                <td>${r.title || '-'}</td>
+                <td>${r.stocktaker || '-'}</td>
+                <td>${p ? p.name : '<em class="text-muted">已删除</em>'}</td>
+                <td>${r.type === '盘盈'
+                  ? '<span class="badge ok">盘盈</span>'
+                  : '<span class="badge danger">盘亏</span>'}</td>
+                <td class="text-right">${r.bookStock}</td>
+                <td class="text-right">${r.actualStock}</td>
+                <td class="text-right ${r.qty > 0 ? 'text-ok' : 'text-danger'}">
+                  <strong>${r.qty > 0 ? '+' : ''}${r.qty}</strong>
+                </td>
+              </tr>
+            `;
+          }).join('')}
+        </tbody>
+      </table>
+    `;
+  }
+  renderHistory();
+</script>
+</body>
+</html>
